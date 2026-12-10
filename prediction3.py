@@ -1,135 +1,130 @@
-import numpy as np 
-import pandas as pd
-import matplotlib.pyplot as plt
-import datetime as dt
-import calendar
-from math import *
-import pickle
-#import pdb
+"""New York City taxi fare prediction (B.Tech project, Aligarh Muslim University, 2018-19).
+
+Train, evaluate and save three models (linear regression, random forest, XGBoost):
+    python prediction3.py --rows 500000
+
+The Flask app (server2.py) then loads a saved model through the TaxiFareModel class.
+"""
+
+import argparse
 import json
+import os
 
-class taxi:
-    def predict_func(self,json_string):
-        #pdb.set_trace()
-        #json_string=self.json_string
-        json_object=json.loads(json_string)
-   
-        dataset = pd.read_csv("/home/tauheed/Documents/Kaggle Taxi data/train.csv",nrows=100)
-        dataset = dataset.append(json_object,ignore_index=True)
-        print(dataset.iloc[3,:])
+import joblib
+import numpy as np
+import pandas as pd
+from sklearn.ensemble import RandomForestRegressor
+from sklearn.linear_model import LinearRegression
+from sklearn.metrics import mean_squared_error
+from sklearn.model_selection import train_test_split
+from xgboost import XGBRegressor
 
-        """Convertime to each aspects of time"""
-        dataset['pickup_datetime']=pd.to_datetime(dataset['pickup_datetime'],format='%Y-%m-%d %H:%M:%S UTC')
+DATA_PATH = os.path.join("data", "train.csv")
+MODEL_DIR = "models"
 
-        dataset['pickup_date']= dataset['pickup_datetime'].dt.date
-        dataset['pickup_day']=dataset['pickup_datetime'].apply(lambda x:x.day)
-        dataset['pickup_hour']=dataset['pickup_datetime'].apply(lambda x:x.hour)
-        dataset['pickup_day_of_week']=dataset['pickup_datetime'].apply(lambda x:calendar.day_name[x.weekday()])
-        dataset['pickup_month']=dataset['pickup_datetime'].apply(lambda x:x.month)
-        dataset['pickup_year']=dataset['pickup_datetime'].apply(lambda x:x.year)
-    
-        # print(dataset.info())
-        """Removing NaN values"""
-        dataset = dataset.dropna(how = 'any', axis = 'rows')
-        # print(dataset.isnull().sum())
+# Rough bounding box around New York City, used to drop impossible coordinates.
+NYC_BOUNDS = {"lon_min": -74.3, "lon_max": -72.9, "lat_min": 40.5, "lat_max": 41.8}
 
-        """Distribution of fare_amount"""
-        import seaborn as sns
-        plt.figure(figsize=(8,5))
-        sns.kdeplot(dataset['fare_amount']).set_title("Distribution of Trip Fare")
+COLUMNS = ["fare_amount", "pickup_datetime", "pickup_longitude", "pickup_latitude",
+           "dropoff_longitude", "dropoff_latitude", "passenger_count"]
 
-        """Negative Fares"""
-        dataset = dataset[dataset.fare_amount>0]
-
-        """Setting 0 fare for no passengers"""
-        #dataset.loc[dataset['fare_amount'] != 0 & dataset['passenger_count'] == 0, 'fare_amount'] = 0
-
-        def abs_diff(df):
-            df['abs_longitude_diff'] = (df.pickup_longitude-df.dropoff_longitude).abs()
-            df['abs_latitude_diff'] = (df.pickup_latitude-df.dropoff_latitude).abs()
-    
-        abs_diff(dataset)
-
-        """distribution curve for coordinates diff"""
-        # dataset.iloc[:2000].plot.scatter(['abs_longitude_diff'], ['abs_latitude_diff'])
-        # plt.show()
-
-        dataset = dataset[(dataset['abs_latitude_diff']<5.0) & (dataset['abs_longitude_diff']<5.0)]
-
-        """Trip Distance in kms"""
-        def distance(lat1, lat2, lon1,lon2):
-            p = 0.017453292519943295 # Pi/180
-            a = 0.5 - np.cos((lat2 - lat1) * p)/2 + np.cos(lat1 * p) * np.cos(lat2 * p) * (1 - np.cos((lon2 - lon1) * p)) / 2
-            return 12742 * np.arcsin(np.sqrt(a))
-
-        dataset['trip_distance'] = distance(dataset['pickup_latitude'],dataset['dropoff_latitude'],dataset['pickup_longitude'],dataset['dropoff_longitude'])
-        dataset.head()
-
-        X = dataset.iloc[:,[7,9,10,11,12,13,14,15,16]].values
-        y = dataset.iloc[:,[1]].values
+FEATURES = (["passenger_count", "pickup_longitude", "pickup_latitude", "dropoff_longitude",
+             "dropoff_latitude", "trip_distance", "abs_longitude_diff", "abs_latitude_diff",
+             "hour", "day", "month", "year"]
+            + [f"weekday_{d}" for d in range(1, 7)])   # weekday_0 (Monday) dropped: dummy variable trap
 
 
-
-        """Encoding categorical variables"""
-        from sklearn.preprocessing import LabelEncoder, OneHotEncoder
-        labelencoder_X = LabelEncoder()
-        X[:,3] = labelencoder_X.fit_transform(X[:,3])
-        onehotencoder = OneHotEncoder(categorical_features = [3])
-        X = onehotencoder.fit_transform(X).toarray().astype(int)
-
-        """Dummy Variable Trap"""
-        X = X[:,1:]
-
-        test_input = X[-1,:]
-        test_input = test_input.reshape(1,-1)
-
-        """Removing last row from X and y"""
-        X_train = X[:-1,:]
-        y_train = y[:-1,:]
-
-        # """Splitting"""
-        # from sklearn.cross_validation import train_test_split
-        # X_train, X_test, y_train, y_test = train_test_split(X,y,test_size = 0.2, random_state = 42)
-
-        """Regresson to training set"""
-        from sklearn.linear_model import LinearRegression
-        regressor = LinearRegression()
-        regressor.fit(X_train,y_train)
-        # y_pred = regressor.predict(X_test)
-
-        #pickle.dump(regressor, open("model.pkl","wb"))
-        #haha=pickle.load(open("model.pkl","rb"))
-        #y_pred = haha.predict(test_input)
+def haversine_km(lat1, lon1, lat2, lon2):
+    """Great-circle distance between two points in kilometres."""
+    lat1, lon1, lat2, lon2 = map(np.radians, (lat1, lon1, lat2, lon2))
+    a = np.sin((lat2 - lat1) / 2) ** 2 + np.cos(lat1) * np.cos(lat2) * np.sin((lon2 - lon1) / 2) ** 2
+    return 2 * 6371 * np.arcsin(np.sqrt(a))
 
 
-        """Random Forest"""
-        from sklearn.ensemble import RandomForestRegressor
-        regressor1 = RandomForestRegressor(n_estimators = 1000)
-        regressor1.fit(X_train, y_train)
-        y_pred1 = regressor1.predict(test_input)
+def add_features(df):
+    """Time, distance and coordinate-difference features."""
+    df = df.copy()
+    for col in ["pickup_longitude", "pickup_latitude", "dropoff_longitude", "dropoff_latitude",
+                "passenger_count"]:
+        df[col] = pd.to_numeric(df[col], errors="coerce")
+
+    # Accepts both the dataset format ("2012-04-21 04:30:42 UTC") and web-form input ("2012-04-21T04:30").
+    dt = pd.to_datetime(df["pickup_datetime"].astype(str).str.replace(" UTC", "", regex=False),
+                        errors="coerce")
+    df["hour"] = dt.dt.hour
+    df["day"] = dt.dt.day
+    df["month"] = dt.dt.month
+    df["year"] = dt.dt.year
+    for d in range(1, 7):
+        df[f"weekday_{d}"] = (dt.dt.dayofweek == d).astype(int)
+
+    df["abs_longitude_diff"] = (df["pickup_longitude"] - df["dropoff_longitude"]).abs()
+    df["abs_latitude_diff"] = (df["pickup_latitude"] - df["dropoff_latitude"]).abs()
+    df["trip_distance"] = haversine_km(df["pickup_latitude"], df["pickup_longitude"],
+                                       df["dropoff_latitude"], df["dropoff_longitude"])
+    return df
 
 
-        # from sklearn.metrics import mean_squared_error
+def clean(df):
+    """Remove missing values, impossible fares, passenger counts and coordinates."""
+    df = df.dropna(subset=COLUMNS + ["hour"])
+    df = df[(df["fare_amount"] > 0) & (df["fare_amount"] < 500)]
+    df = df[df["passenger_count"].between(1, 6)]
+    b = NYC_BOUNDS
+    for prefix in ("pickup", "dropoff"):
+        df = df[df[f"{prefix}_longitude"].between(b["lon_min"], b["lon_max"])
+                & df[f"{prefix}_latitude"].between(b["lat_min"], b["lat_max"])]
+    return df[df["trip_distance"] > 0]
 
-        # rms = sqrt(mean_squared_error(y_test, y_pred))
-        # rms1 = sqrt(mean_squared_error(y_test, y_pred1))
 
-        print("Linear Regression ",y_pred1)
-        print("Random Forest ",y_pred1)
+def train(rows, test_size=0.2, seed=42):
+    """Train the three models on the first `rows` trips and report test RMSE in dollars."""
+    df = pd.read_csv(DATA_PATH, nrows=rows, usecols=COLUMNS)
+    df = clean(add_features(df))
+    print(f"{len(df):,} trips after cleaning (from the first {rows:,} rows)")
 
-        return y_pred1
+    X_train, X_test, y_train, y_test = train_test_split(
+        df[FEATURES], df["fare_amount"], test_size=test_size, random_state=seed)
 
-    def print_value(self):
-        print("hello4343")
+    models = {
+        "linear_regression": LinearRegression(),
+        "random_forest": RandomForestRegressor(n_estimators=100, max_depth=20, min_samples_leaf=5,
+                                               n_jobs=-1, random_state=seed),
+        "xgboost": XGBRegressor(n_estimators=500, learning_rate=0.1, max_depth=8, subsample=0.8,
+                                colsample_bytree=0.8, n_jobs=-1, random_state=seed),
+    }
+
+    os.makedirs(MODEL_DIR, exist_ok=True)
+    results = {}
+    for name, model in models.items():
+        model.fit(X_train, y_train)
+        rmse = float(np.sqrt(mean_squared_error(y_test, model.predict(X_test))))
+        results[name] = round(rmse, 4)
+        joblib.dump(model, os.path.join(MODEL_DIR, f"{name}.joblib"))
+        print(f"{name:18s} test RMSE: ${rmse:.2f}")
+
+    with open(os.path.join(MODEL_DIR, "results.json"), "w") as f:
+        json.dump({"rows": rows, "trips_after_cleaning": len(df), "test_rmse": results}, f, indent=2)
+    return results
+
+
+class TaxiFareModel:
+    """Loads one saved model and predicts the fare for a single trip."""
+
+    def __init__(self, model_name="xgboost", model_dir=MODEL_DIR):
+        self.model = joblib.load(os.path.join(model_dir, f"{model_name}.joblib"))
+
+    def predict_func(self, trip):
+        """`trip` is a dict or a JSON string with pickup_datetime, the four coordinates
+        and passenger_count. Returns the predicted fare in dollars."""
+        if isinstance(trip, str):
+            trip = json.loads(trip)
+        features = add_features(pd.DataFrame([trip]))[FEATURES]
+        return float(self.model.predict(features)[0])
 
 
 if __name__ == "__main__":
-    fare=taxi()
-    json_string='{"key" : "xyz" ,"fare_amount": 44.5, "pickup_datetime" : "2012-04-21 04:30:42 UTC", "pickup_longitude" : -73.9871, "pickup_latitude" : 40.7331, "dropoff_longitude" : -73.9916, "dropoff_latitude" : 40.7581, "passenger_count": 1}'
-    pickle.dump(fare, open("model2.pkl","wb"))
-    
-    
-    haha=pickle.load(open("model2.pkl","rb"))
-    #file("model2.pkl","rb").close()
-    taxi.__module__ = "prediction3"
-    haha.predict_func(json_string)
+    parser = argparse.ArgumentParser(description="Train and evaluate taxi fare models")
+    parser.add_argument("--rows", type=int, default=500_000, help="number of rows to read from train.csv")
+    args = parser.parse_args()
+    train(args.rows)
